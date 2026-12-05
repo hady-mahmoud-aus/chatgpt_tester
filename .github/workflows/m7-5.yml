@@ -1,0 +1,44 @@
+name: M7.5 GUI validation
+on:
+  push:
+    branches: [m7-5-gui]
+    paths:
+      - 'directory_sync/gui/**'
+      - '.github/workflows/m7-5.yml'
+permissions:
+  contents: read
+jobs:
+  gui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: sudo apt-get update && sudo apt-get install -y python3-tk xvfb xauth imagemagick libssl-dev
+      - name: Build and test
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p evidence/m7-5
+          exec > >(tee evidence/m7-5/run.log) 2>&1
+          uname -a
+          cat /etc/os-release
+          gcc --version
+          python3 --version
+          /usr/bin/python3 -c 'import tkinter; print(tkinter.TkVersion)'
+          git rev-parse HEAD
+          test "$(git hash-object directory_sync/parsync.c)" = 7913f2703a13f9c4f2352147fbee23412dda4fed
+          test "$(git hash-object directory_sync/parsync_omp.c)" = 9a68310ebc7b3b1ccfb33daa39423fe49e7754a6
+          test "$(git hash-object directory_sync/Makefile)" = 222f912339de92aa3a6b571701bf27f01907d50d
+          sha256sum directory_sync/{parsync.c,parsync_omp.c,Makefile} | tee evidence/m7-5/hashes.txt
+          make -C directory_sync
+          xvfb-run -a /usr/bin/python3 directory_sync/gui/test_gui.py evidence/m7-5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m7-5-evidence
+          path: |
+            evidence/m7-5/
+            directory_sync/gui/
+            .github/workflows/m7-5.yml
+          include-hidden-files: true
+          retention-days: 90
