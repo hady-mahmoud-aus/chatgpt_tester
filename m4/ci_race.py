@@ -111,12 +111,13 @@ def main():
     dump('plan.json',dict(llvm='18.1.8',workloads=list(EXPECT),threads=THREADS,repeats=3,
          prior_correctness='verified/directly run',prior_asan_ubsan='verified/directly run',
          note='CI adaptation: exact workload input hashes and whole framed stdout hashes from prior Git 2.47.3 capture; no new oracle substitution',
-         controls='positive exit 66 and race, negative exit 0 clean, both Archer startup required at 2/4/8'))
+         controls='positive exit 66 and race, negative exit 0 clean, both Archer startup required at 2/4/8',
+         diagnostic_change='Attempt 2: Archer verbose=1 emits an 89-byte startup banner to stdout; complete frame suffix matched the exact oracle hash. Disable Archer stdout verbosity; retain OMP_TOOL_VERBOSE_INIT=stderr and require tool startup. No output normalization. Repeat all controls and workloads.'))
     must(CLANG.is_file() and OMP.is_file() and ARCHER.is_file(),'missing fixed toolchain')
     version=subprocess.check_output([CLANG,'--version']).decode()
     must(re.search(r'clang version 18\.1\.8\b',version),'incorrect clang version: '+version)
     env={k:v for k,v in os.environ.items() if not k.startswith(('OMP_','GOMP_','KMP_','ARCHER_','TSAN_','ASAN_','UBSAN_'))}
-    env.update(LC_ALL='C',OMP_DYNAMIC='FALSE',OMP_MAX_ACTIVE_LEVELS='1',OMP_THREAD_LIMIT='8',OMP_PROC_BIND='FALSE',OMP_WAIT_POLICY='PASSIVE',OMP_TOOL='enabled',OMP_TOOL_LIBRARIES=str(ARCHER),OMP_TOOL_VERBOSE_INIT='stderr',LD_LIBRARY_PATH=str(LIB),ARCHER_OPTIONS='verbose=1',TSAN_OPTIONS='ignore_noninstrumented_modules=1:halt_on_error=1:exitcode=66')
+    env.update(LC_ALL='C',OMP_DYNAMIC='FALSE',OMP_MAX_ACTIVE_LEVELS='1',OMP_THREAD_LIMIT='8',OMP_PROC_BIND='FALSE',OMP_WAIT_POLICY='PASSIVE',OMP_TOOL='enabled',OMP_TOOL_LIBRARIES=str(ARCHER),OMP_TOOL_VERBOSE_INIT='stderr',LD_LIBRARY_PATH=str(LIB),ARCHER_OPTIONS='verbose=0',TSAN_OPTIONS='ignore_noninstrumented_modules=1:halt_on_error=1:exitcode=66')
     dump('toolchain.json',dict(version=version,clang_sha256=sha(CLANG.read_bytes()),libomp_sha256=sha(OMP.read_bytes()),libarcher_sha256=sha(ARCHER.read_bytes()),env={k:v for k,v in env.items() if k.startswith(('OMP_','TSAN_','ARCHER_','LD_LIBRARY_PATH'))}))
     src=OUT/'verified_src';src.mkdir()
     for path,want in HASHES.items():
