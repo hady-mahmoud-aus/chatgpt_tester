@@ -1,0 +1,116 @@
+name: M7 additional research-variant validation
+on:
+  push:
+    paths:
+      - '.github/workflows/m7-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  correctness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Guided and ablation strict and sanitizer tests
+        run: |
+          set -euxo pipefail
+          mkdir -p m7-validation-evidence
+          cd directory_sync
+          python3 ../m7/build_ablations.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('test_m6.py').read_text()
+          p=p.replace("for mode in ('static','dynamic')", "for mode in ('static','dynamic','guided')").replace("mode if mode=='static' else 'dynamic,1'", "mode if mode=='static' else mode+',1'")
+          Path('test_m7_variants.py').write_text(p)
+          PY
+          make CC=gcc
+          make sanitize parsync-omp-san CC=gcc LDFLAGS=-no-pie
+          python3 test_m7_variants.py ./parsync ./parsync-omp ../m7-validation-evidence/full-strict
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 python3 test_m7_variants.py ./parsync-san ./parsync-omp-san ../m7-validation-evidence/full-san
+          for stage in content copy verify; do
+            gcc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror -fopenmp parsync-$stage.c -o parsync-$stage $(pkg-config --cflags --libs openssl)
+            gcc -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fopenmp -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie parsync-$stage.c -o parsync-$stage-san $(pkg-config --cflags --libs openssl)
+            python3 test_m6.py ./parsync ./parsync-$stage ../m7-validation-evidence/$stage-strict
+            ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 python3 test_m6.py ./parsync-san ./parsync-$stage-san ../m7-validation-evidence/$stage-san
+          done
+          cp test_m7_variants.py ../m7-validation-evidence/
+          sha256sum *.c *.py > ../m7-validation-evidence/hashes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m7-variant-correctness
+          path: m7-validation-evidence/
+          retention-days: 90
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install fixed LLVM
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p m7-validation-evidence/race
+          exec > >(tee m7-validation-evidence/race/setup.log) 2>&1
+          uname -a
+          lscpu
+          cat /sys/fs/cgroup/cpu.max || true
+          cat /sys/fs/cgroup/memory.max || true
+          git --version
+          python3 --version
+          curl --fail --location --retry 2 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
+          gpg --show-keys --with-fingerprint "$RUNNER_TEMP/llvm-key.asc"
+          gpg --dearmor < "$RUNNER_TEMP/llvm-key.asc" | sudo tee /usr/share/keyrings/m4-llvm.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/m4-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-18 main' | sudo tee /etc/apt/sources.list.d/m4-llvm.list
+          sudo apt-get -o Acquire::Retries=2 update
+          apt-cache policy clang-18 libomp-18-dev libomp5-18
+          packages=""
+          for name in clang-18 libomp-18-dev libomp5-18; do
+            version="1:18.1.8~++20240731025043+3b5b5c1ec4a3-1~exp1~20240731145144.92"
+            [[ "$version" == *18.1.8* ]] || { echo "Exact LLVM 18.1.8 unavailable for $name: $version"; exit 1; }
+            packages="$packages $name=$version"
+          done
+          sudo apt-get install -y --no-install-recommends $packages
+          dpkg-query -W clang-18 libomp-18-dev libomp5-18
+          /usr/lib/llvm-18/bin/clang --version
+          ls -l /usr/lib/llvm-18/lib/libomp.so /usr/lib/llvm-18/lib/libarcher.so
+          sudo sysctl vm.mmap_rnd_bits || true
+          # Adjust only the ephemeral runner, if supported, for TSan shadow mapping.
+          current=$(sudo sysctl -n vm.mmap_rnd_bits 2>/dev/null || true)
+          if [[ "$current" =~ ^[0-9]+$ ]] && (( current > 28 )); then
+            sudo sysctl -w vm.mmap_rnd_bits=28 || true
+          fi
+      - name: Run scoped race gates
+        run: |
+          set -euxo pipefail
+          cd directory_sync
+          python3 ../m7/build_ablations.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('race_m6.py').read_text()
+          for stage in ('full','content','copy','verify'):
+              s=p
+              if stage=='full':
+                  s=s.replace("('static','dynamic,1')","('static','dynamic,1','guided,1')")
+              else:
+                  active='apply' if stage=='copy' else stage
+                  s=s.replace("'parsync_omp.c'",repr('parsync-'+stage+'.c')).replace("{stage}={n}", '{stage}={n if stage=="'+active+'" else 1}')
+              s=s.replace("print('PASS 9 injected races, 9 safe controls, 72 application runs',flush=True)","print('PASS all declared controls and application runs',flush=True)")
+              Path('race_m7_'+stage+'.py').write_text(s)
+          PY
+          for stage in full content copy verify; do
+            mkdir -p ../m7-validation-evidence/race/$stage
+            python3 race_m7_$stage.py ../m7-validation-evidence/race/$stage 2>&1 | tee ../m7-validation-evidence/race/$stage/execution.log
+            cp race_m7_$stage.py ../m7-validation-evidence/race/$stage/
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m7-variant-race
+          path: m7-validation-evidence/
+          retention-days: 90
