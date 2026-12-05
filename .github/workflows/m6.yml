@@ -75,7 +75,7 @@ jobs:
           set -euxo pipefail
           mkdir -p evidence
           cd directory_sync
-          { uname -a; lscpu; cat /sys/fs/cgroup/cpu.max; gcc --version; pkg-config --modversion openssl; git rev-parse HEAD; sha256sum *.c *.py Makefile README.md; } > ../evidence/environment.log
+          { uname -a; lscpu; (cat /sys/fs/cgroup/cpu.max || true); gcc --version; pkg-config --modversion openssl; git rev-parse HEAD; sha256sum *.c *.py Makefile README.md; } > ../evidence/environment.log
           echo '1c0e8f9c1293baa3c9527556920719c46d7fffdbcd68f9adf2735b17838a1ee7  parsync.c' | sha256sum -c
           make CC=gcc 2>&1 | tee ../evidence/build.log
           python3 test_m6.py ./parsync ./parsync-omp ../evidence/strict 2>&1 | tee ../evidence/strict.log
