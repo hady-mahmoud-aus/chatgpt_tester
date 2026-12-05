@@ -131,6 +131,10 @@ class GUI(unittest.TestCase):
             self.assertEqual((tree(self.dst), self.state.read_bytes()), before)
             self.assertIn("2 delete/rmdir", self.app.status.get())
             self.assertIn(str(self.dst), self.app.status.get())
+            confirmation = self.app.status.get()
+            self.root.tk.call(self.root.protocol("WM_DELETE_WINDOW"))
+            self.assertEqual(self.app.status.get(), confirmation)
+            self.assertTrue(self.root.winfo_exists())
             if mode == "parallel" and threads == "4" and schedule == "dynamic,1":
                 self.screenshot("confirmation")
             self.click(self.app.cancel_button)
@@ -181,6 +185,28 @@ class GUI(unittest.TestCase):
         self.assertEqual(tree(self.dst), {})
         self.assertEqual(Path(str(self.state) + "2").read_bytes(), b"broken")
 
+    def test_real_apply_failure(self):
+        (self.src / "first").write_bytes(b"first")
+        self.click(self.app.preview_button)
+        self.assertFalse(self.state.exists())
+        self.click(self.app.apply_button)
+        self.assertEqual(tree(self.dst), {})
+        # Deliberate violation of the stable-state precondition to exercise
+        # the actual backend's failure after a successful re-preview.
+        self.state.write_bytes(b"broken")
+        self.click(self.app.confirm_button)
+        self.assertNotEqual(self.calls[-1]["code"], 0)
+        self.assertIn("partially changed", self.app.status.get())
+        self.assertEqual(str(self.app.apply_button.cget("state")), "disabled")
+        self.assertEqual(tree(self.dst), {})
+        self.assertEqual(self.state.read_bytes(), b"broken")
+        self.state.unlink()
+        self.click(self.app.preview_button)
+        self.click(self.app.apply_button)
+        self.click(self.app.confirm_button)
+        self.assertEqual(tree(self.dst), tree(self.src))
+        self.assertEqual(self.state.read_bytes(), manifest(self.src, self.dst, tree(self.src)))
+
     def test_worker_and_failure(self):
         def fake(config, apply):
             time.sleep(.20)
@@ -200,7 +226,7 @@ class GUI(unittest.TestCase):
         self.wait()
         self.click(self.app.apply_button)
         self.app.confirm_button.invoke()
-        self.app.close()
+        self.root.tk.call(self.root.protocol("WM_DELETE_WINDOW"))
         self.assertTrue(self.root.winfo_exists())
         self.assertIn("Close blocked", self.app.status.get())
         self.wait()

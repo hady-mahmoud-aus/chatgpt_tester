@@ -164,7 +164,7 @@ class SyncApp:
         values = tuple(v.get() for v in self.vars)
         if not all(values[:3]):
             raise ValueError("All three paths are required.")
-        return tuple(os.path.abspath(p) for p in values[:3]) + values[3:]
+        return tuple(os.path.join(os.getcwd(), p) for p in values[:3]) + values[3:]
 
     def changed(self, *_):
         self.preview = None
@@ -185,8 +185,11 @@ class SyncApp:
             b.configure(state="normal" if self.pending else "disabled")
 
     def close(self):
+        if self.pending:
+            # Preserve the visible destination and deletion count.
+            return
         if self.busy:
-            self.status.set("Close blocked while an operation or confirmation is pending.")
+            self.status.set("Close blocked while an operation is running.")
         else:
             self.root.destroy()
 
