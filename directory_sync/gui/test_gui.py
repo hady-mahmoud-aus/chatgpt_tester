@@ -91,7 +91,7 @@ class GUI(unittest.TestCase):
 
     def test_end_to_end(self):
         self.assertEqual(tuple(v.get() for v in self.app.vars[3:]), ("parallel", "4", "dynamic,1"))
-        for mode, threads, schedule in (("serial", "4", "dynamic,1"), ("parallel", "1", "static"), ("parallel", "4", "dynamic,1")):
+        for mode, threads, schedule in (("serial", "4", "dynamic,1"), ("parallel", "1", "static"), ("parallel", "4", "static"), ("parallel", "1", "dynamic,1"), ("parallel", "4", "dynamic,1")):
             for root in (self.src, self.dst):
                 for p in root.iterdir():
                     if p.is_dir():
@@ -128,9 +128,10 @@ class GUI(unittest.TestCase):
             else:
                 self.assertTrue(self.calls[-1]["argv"][0].endswith("/parsync"))
             self.click(self.app.apply_button)
+            self.assertEqual((tree(self.dst), self.state.read_bytes()), before)
             self.assertIn("2 delete/rmdir", self.app.status.get())
             self.assertIn(str(self.dst), self.app.status.get())
-            if mode == "parallel" and threads == "4":
+            if mode == "parallel" and threads == "4" and schedule == "dynamic,1":
                 self.screenshot("confirmation")
             self.click(self.app.cancel_button)
             self.assertEqual((tree(self.dst), self.state.read_bytes()), before)
@@ -146,12 +147,12 @@ class GUI(unittest.TestCase):
             if mode == "parallel" and threads == "4":
                 self.screenshot("applied")
             self.click(self.app.preview_button)
-            expected_idle = plan([("mkdir", b"empty"), ("skip", b"same"), ("skip", b"update"), ("skip", unusual)])
-            # Existing directories are omitted by the CLI, not re-created.
-            expected_idle = expected_idle.split(b"\n", 1)[1]
+            expected_idle = plan([("skip", p) for p in sorted(expected_tree)])
             self.assertEqual(bytes.fromhex(self.calls[-1]["stdout"]), expected_idle)
             self.click(self.app.apply_button)
             self.click(self.app.confirm_button)
+            self.assertEqual(self.calls[-1]["code"], 0)
+            self.assertEqual(bytes.fromhex(self.calls[-1]["stdout"]), expected_idle)
             self.assertEqual(tree(self.dst), expected_tree)
             self.assertEqual(self.state.read_bytes(), manifest(self.src, self.dst, expected_tree))
 
@@ -186,6 +187,7 @@ class GUI(unittest.TestCase):
             return (1, b"", b"failure", .20) if apply else (0, b"copy\t61\n", b"", .20)
         self.app.runner = fake
         self.app.preview_button.invoke()
+        self.app.preview_button.invoke()  # disabled; must not start overlapping work
         start = time.monotonic()
         self.assertTrue(self.app.busy)
         self.assertEqual(str(self.app.entries[0].cget("state")), "disabled")
