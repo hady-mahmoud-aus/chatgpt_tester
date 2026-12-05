@@ -1,0 +1,71 @@
+name: M4 fixed LLVM race verification
+on:
+  push:
+    paths:
+      - '.github/workflows/m4-race.yml'
+      - 'm4/ci_race.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: m4-race
+  cancel-in-progress: false
+jobs:
+  race:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record environment and install exact LLVM release packages
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p race-evidence
+          exec > >(tee race-evidence/setup.log) 2>&1
+          uname -a
+          lscpu
+          cat /sys/fs/cgroup/cpu.max || true
+          cat /sys/fs/cgroup/memory.max || true
+          git --version
+          python3 --version
+          curl --fail --location --retry 2 https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
+          gpg --show-keys --with-fingerprint "$RUNNER_TEMP/llvm-key.asc"
+          gpg --dearmor < "$RUNNER_TEMP/llvm-key.asc" | sudo tee /usr/share/keyrings/m4-llvm.gpg >/dev/null
+          echo 'deb [signed-by=/usr/share/keyrings/m4-llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-18 main' | sudo tee /etc/apt/sources.list.d/m4-llvm.list
+          sudo apt-get -o Acquire::Retries=2 update
+          apt-cache policy clang-18 libomp-18-dev libomp5-18
+          packages=""
+          for name in clang-18 libomp-18-dev libomp5-18; do
+            version=$(apt-cache policy "$name" | awk '/Candidate:/ {print $2}')
+            [[ "$version" == *18.1.8* ]] || { echo "Exact LLVM 18.1.8 unavailable for $name: $version"; exit 1; }
+            packages="$packages $name=$version"
+          done
+          sudo apt-get install -y --no-install-recommends $packages
+          dpkg-query -W clang-18 libomp-18-dev libomp5-18
+          /usr/lib/llvm-18/bin/clang --version
+          ls -l /usr/lib/llvm-18/lib/libomp.so /usr/lib/llvm-18/lib/libarcher.so
+          sudo sysctl vm.mmap_rnd_bits || true
+          # Adjust only the ephemeral runner, if supported, for TSan shadow mapping.
+          current=$(sudo sysctl -n vm.mmap_rnd_bits 2>/dev/null || true)
+          if [[ "$current" =~ ^[0-9]+$ ]] && (( current > 28 )); then
+            sudo sysctl -w vm.mmap_rnd_bits=28 || true
+          fi
+      - name: Fetch public historical sources read-only
+        run: |
+          git clone --no-checkout https://github.com/hady-mahmoud-aus/histogram_diff_parallel.git "$RUNNER_TEMP/m4-project"
+          git -C "$RUNNER_TEMP/m4-project" cat-file -e 450dd1c8b70f4a38baf6a857b140896f646f6496^{commit}
+          git -C "$RUNNER_TEMP/m4-project" cat-file -e 9f854dccce44edad9171d25f2549f9d40d72fc5c^{commit}
+      - name: Execute predeclared controls and workloads
+        run: |
+          set -o pipefail
+          python3 m4/ci_race.py race-evidence "$RUNNER_TEMP/m4-project" /usr/lib/llvm-18 2>&1 | tee race-evidence/execution.log
+      - name: Retain raw evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m4-race-evidence
+          path: race-evidence/
+          if-no-files-found: warn
+          retention-days: 30
