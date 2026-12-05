@@ -48,6 +48,14 @@ def escaped(path):
     return repr(path)
 
 
+def available_threads():
+    """Logical CPUs visible to this process (affinity-aware on Linux)."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return os.cpu_count() or 1
+
+
 def command(config, apply=False):
     source, dest, state, mode, threads, schedule = config
     argv = [str(BACKENDS / ("parsync" if mode == "serial" else "parsync-omp")),
@@ -56,7 +64,9 @@ def command(config, apply=False):
         argv.append("--apply")
     env = os.environ.copy()
     if mode == "parallel":
-        env.update(OMP_NUM_THREADS=threads, OMP_SCHEDULE=schedule,
+        max_match = re.fullmatch(r"Max \(([1-9][0-9]*)\)", threads)
+        env.update(OMP_NUM_THREADS=max_match[1] if max_match else threads,
+                   OMP_SCHEDULE=schedule,
                    OMP_DYNAMIC="FALSE", OMP_MAX_ACTIVE_LEVELS="1")
     return argv, env
 
@@ -80,6 +90,7 @@ class SyncApp:
         self.preview = None
         self.pending = None
         self.vars = [tk.StringVar(root, value=v) for v in ("", "", "", "parallel", "4", "dynamic,1")]
+        self.max_option = f"Max ({available_threads()})"
         self.controls, self.entries, self.browse_buttons = [], [], []
         root.title("Directory synchronization")
         root.geometry("950x700")
@@ -89,7 +100,7 @@ class SyncApp:
         panel.columnconfigure(1, weight=1)
         panel.rowconfigure(7, weight=3)
         panel.rowconfigure(9, weight=2)
-        for i, label in enumerate(("Source", "Destination", "External manifest")):
+        for i, label in enumerate(("Source", "Destination", "Version state file (manifest)")):
             ttk.Label(panel, text=label).grid(row=i, column=0, sticky="w", pady=3)
             entry = ttk.Entry(panel, textvariable=self.vars[i])
             entry.grid(row=i, column=1, sticky="ew", padx=8)
@@ -102,11 +113,11 @@ class SyncApp:
         options.grid(row=3, column=0, columnspan=3, sticky="w", pady=6)
         self.selectors = []
         for i, label, values in ((3, "Mode", ("serial", "parallel")),
-                                  (4, "Threads", ("1", "2", "4", "8")),
+                                  (4, "Threads", ("1", "2", "4", "8", self.max_option)),
                                   (5, "Schedule", ("static", "dynamic,1"))):
             ttk.Label(options, text=label).pack(side="left", padx=(0, 4))
             cb = ttk.Combobox(options, textvariable=self.vars[i], values=values,
-                              state="readonly", width=12)
+                              state="readonly", width=16 if i == 4 else 12)
             cb.pack(side="left", padx=(0, 14))
             self.selectors.append(cb)
         ttk.Label(panel, text=WARNING, wraplength=650).grid(row=4, column=0, columnspan=3, sticky="w")

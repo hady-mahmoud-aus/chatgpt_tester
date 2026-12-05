@@ -9,7 +9,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
-from sync_gui import SyncApp, command, decode_plan, execute
+from sync_gui import SyncApp, available_threads, command, decode_plan, execute
 
 OUT = Path(sys.argv.pop(1)).resolve() if len(sys.argv) > 1 else Path("evidence").resolve()
 OUT.mkdir(parents=True, exist_ok=True)
@@ -184,6 +184,27 @@ class GUI(unittest.TestCase):
         self.assertIn("Preview failed", self.app.status.get())
         self.assertEqual(tree(self.dst), {})
         self.assertEqual(Path(str(self.state) + "2").read_bytes(), b"broken")
+
+    def test_max_threads(self):
+        count = len(os.sched_getaffinity(0))
+        self.assertEqual(available_threads(), count)
+        option = f"Max ({count})"
+        self.assertIn(option, self.app.selectors[1].cget("values"))
+        (self.src / "new").write_bytes(b"max")
+        self.choose("parallel", option, "dynamic,1")
+        self.click(self.app.preview_button)
+        self.assertEqual(self.calls[-1]["env"]["OMP_NUM_THREADS"], str(count))
+        self.assertEqual(self.calls[-1]["code"], 0)
+        self.click(self.app.apply_button)
+        self.click(self.app.confirm_button)
+        self.assertEqual(self.calls[-1]["env"]["OMP_NUM_THREADS"], str(count))
+        self.assertEqual(self.calls[-1]["code"], 0)
+        self.assertEqual(tree(self.dst), tree(self.src))
+        self.assertEqual(self.state.read_bytes(), manifest(self.src, self.dst, tree(self.src)))
+        self.choose("serial")
+        self.assertEqual(str(self.app.selectors[1].cget("state")), "disabled")
+        self.click(self.app.preview_button)
+        self.assertTrue(self.calls[-1]["argv"][0].endswith("/parsync"))
 
     def test_real_apply_failure(self):
         (self.src / "first").write_bytes(b"first")
