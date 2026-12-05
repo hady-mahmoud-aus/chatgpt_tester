@@ -1,0 +1,27 @@
+name: Package verified M6 directory
+on:
+  push:
+    paths:
+      - '.github/workflows/m6-package.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '68805869b4540cbfd19c1f9a9a537ae60479bf8c'
+          persist-credentials: false
+      - name: Verify and package exact directory
+        run: |
+          git rev-parse HEAD
+          git ls-tree -r HEAD directory_sync
+          sha256sum directory_sync/*
+          test "$(git ls-files directory_sync | wc -l)" -eq 10
+          git archive --format=zip --output=M6_full_directory_sync.zip HEAD directory_sync
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m6-full-directory
+          path: M6_full_directory_sync.zip
