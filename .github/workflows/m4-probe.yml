@@ -1,0 +1,20 @@
+name: M4 toolchain probe
+on:
+  push:
+    paths:
+      - '.github/workflows/m4-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect toolchain
+        run: |
+          uname -a
+          clang-18 --version || true
+          apt-cache policy clang-18 libomp-18-dev libomp5-18
+          find /usr/lib /opt -name libarcher.so -o -name libomp.so 2>/dev/null || true
+          cat /proc/sys/vm/mmap_rnd_bits
