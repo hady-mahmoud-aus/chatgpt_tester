@@ -30,6 +30,7 @@ jobs:
           python3 test_sync.py ./parsync
           python3 test_m6.py ./parsync ./parsync-omp ../m7-evidence/m6-correctness
           cp ../m7/benchmark_m7.py .
+          python3 -m py_compile benchmark_m7.py
           python3 ../m7/build_ablations.py
           for stage in content copy verify; do
             gcc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror -fopenmp parsync-$stage.c -o parsync-$stage $(pkg-config --cflags --libs openssl)
@@ -42,6 +43,11 @@ jobs:
           set -o pipefail
           cd directory_sync
           python3 benchmark_m7.py ./parsync ./parsync-omp ../m7-evidence/benchmark 2>&1 | tee ../m7-evidence/benchmark.log
+      - name: Print compact results
+        if: always()
+        run: |
+          if test -f m7-evidence/benchmark/paper_table.csv; then cat m7-evidence/benchmark/paper_table.csv; fi
+          if test -f m7-evidence/benchmark/environment.json; then python3 -c 'import json; d=json.load(open("m7-evidence/benchmark/environment.json")); print(d["affinity"],d["files"]["/sys/fs/cgroup/cpu.max"],d["filesystem"])'; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:

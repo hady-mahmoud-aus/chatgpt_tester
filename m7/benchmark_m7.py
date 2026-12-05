@@ -72,7 +72,7 @@ def main():
                     cmd=[exe,str(s),str(d),'--manifest',str(m),'--apply'];usage0=resource.getrusage(resource.RUSAGE_CHILDREN);start=time.perf_counter_ns();r=subprocess.run(cmd,capture_output=True,env=dict(env_for(threads,mode),PARSYNC_REPORT_TEAMS='1'));wall=(time.perf_counter_ns()-start)/1e9;usage1=resource.getrusage(resource.RUSAGE_CHILDREN);cpu=usage1.ru_utime+usage1.ru_stime-usage0.ru_utime-usage0.ru_stime
                     assert r.returncode==0 and r.stdout==plan,r
                     assert snapshot(s)==after and snapshot(d)==after and m.read_bytes()==final
-                    stderr=r.stderr.decode().strip();line=next(x for x in stderr.splitlines() if x.startswith('TIMING '));teams=dict(re.findall(r'^TEAM (\w+)=(\d+)
+                    stderr=r.stderr.decode().strip();line=next(x for x in stderr.splitlines() if x.startswith('TIMING '));teams=dict(re.findall(r'^TEAM (\w+)=(\d+)$',stderr,re.M));expected={'content':threads,'apply':threads,'verify':threads} if tag!='serial' else {}; active={'content-4':'content','copy-4':'apply','verify-4':'verify'}.get(tag);expected={k:(1 if active and k!=active else v) for k,v in expected.items()};assert {k:int(v) for k,v in teams.items()}==expected,(tag,teams,expected)
                     phases=dict(kv.split('=') for kv in line.split()[1:]);assert set(phases)=={'scan','content','plan','apply','verify_commit','total'}
                     row=dict(order=order,kind=kind,rep=rep,workload=name,configuration=tag,threads=threads,schedule=mode,wall_s=wall,rc=r.returncode,plan_sha256=hashlib.sha256(r.stdout).hexdigest(),command=json.dumps(cmd),timing_stderr=stderr,team_content=teams.get('content',1),team_apply=teams.get('apply',1),team_verify=teams.get('verify',1),cpu_s=cpu,utilization=cpu/wall/threads,state_sha256=hashlib.sha256(m.read_bytes()).hexdigest(),**phases);writer.writerow(row);f.flush();rows.append(row);order+=1
                     print(f'{kind} {name} {tag} {rep} {wall:.6f}',flush=True)
@@ -95,25 +95,6 @@ def main():
         for name,group in summary.items():
             for tag,item in group.items():
                 writer.writerow([name,tag,item['wall_s']['median_ms'],item['wall_s']['iqr_ms'],item['speedup'],item['efficiency'],item['relative_time'],item['source_MiB_per_s'],item['files_per_s'],item['median_cpu_utilization']]+[item[k]['median_ms'] for k in ('scan','content','plan','apply','verify_commit')])
-    print(f'PASS warmups={sum(r["kind"]=="warmup" for r in rows)} measured={sum(r["kind"]=="measured" for r in rows)} independent_checks={len(rows)}')
-
-if __name__=='__main__':main()
-,stderr,re.M));expected={'content':threads,'apply':threads,'verify':threads} if tag!='serial' else {}; expected={k:(1 if tag in ('content-4','copy-4','verify-4') and k!=dict([('content-4','content'),('copy-4','apply'),('verify-4','verify')])[tag] else v) for k,v in expected.items()};assert {k:int(v) for k,v in teams.items()}==expected,(tag,teams,expected)
-                    phases=dict(kv.split('=') for kv in line.split()[1:]);assert set(phases)=={'scan','content','plan','apply','verify_commit','total'}
-                    row=dict(order=order,kind=kind,rep=rep,workload=name,configuration=tag,threads=threads,schedule=mode,wall_s=wall,rc=r.returncode,plan_sha256=hashlib.sha256(r.stdout).hexdigest(),command=json.dumps(cmd),timing_stderr=line,**phases);writer.writerow(row);f.flush();rows.append(row);order+=1
-                    print(f'{kind} {name} {tag} {rep} {wall:.6f}',flush=True)
-    summary={}
-    for name,*_ in configs:
-        summary[name]={}
-        for tag,_,threads,_ in modes:
-            rr=[r for r in rows if r['workload']==name and r['configuration']==tag and r['kind']=='measured'];summary[name][tag]={}
-            for metric in ('wall_s','scan','content','plan','apply','verify_commit','total'):
-                v=[float(r[metric]) for r in rr];q=statistics.quantiles(v,n=4,method='inclusive');summary[name][tag][metric]=dict(median_ms=statistics.median(v)*1000,q1_ms=q[0]*1000,q3_ms=q[2]*1000,iqr_ms=(q[2]-q[0])*1000)
-        baseline=summary[name]['serial']['wall_s']['median_ms']
-        for tag,_,threads,_ in modes:
-            item=summary[name][tag];ms=item['wall_s']['median_ms']
-            item.update(speedup=baseline/ms,efficiency=baseline/ms/threads,relative_time=ms/baseline,source_MiB_per_s=workloads[name]['bytes']/1048576/(ms/1000))
-    (out/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
     print(f'PASS warmups={sum(r["kind"]=="warmup" for r in rows)} measured={sum(r["kind"]=="measured" for r in rows)} independent_checks={len(rows)}')
 
 if __name__=='__main__':main()
