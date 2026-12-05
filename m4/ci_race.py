@@ -58,7 +58,7 @@ def execute(args,tag,env=None):
 def must(ok,msg):
     if not ok:raise RuntimeError(msg)
 def gitshow(rev,path):
-    return subprocess.check_output(['git','-C',str(PROJECT),'show',rev+':'+path])
+    return (ROOT/'revisions'/rev/path).read_bytes()
 def fixtures():
     pairs={}
     def add(name,a,b):

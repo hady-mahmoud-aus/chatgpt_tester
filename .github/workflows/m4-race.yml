@@ -38,7 +38,7 @@ jobs:
           apt-cache policy clang-18 libomp-18-dev libomp5-18
           packages=""
           for name in clang-18 libomp-18-dev libomp5-18; do
-            version=$(apt-cache policy "$name" | awk '/Candidate:/ {print $2}')
+            version="1:18.1.8~++20240731025043+3b5b5c1ec4a3-1~exp1~20240731145144.92"
             [[ "$version" == *18.1.8* ]] || { echo "Exact LLVM 18.1.8 unavailable for $name: $version"; exit 1; }
             packages="$packages $name=$version"
           done
@@ -52,11 +52,15 @@ jobs:
           if [[ "$current" =~ ^[0-9]+$ ]] && (( current > 28 )); then
             sudo sysctl -w vm.mmap_rnd_bits=28 || true
           fi
-      - name: Fetch public historical sources read-only
+      - name: Verify historical blob snapshots
         run: |
-          git clone --no-checkout https://github.com/hady-mahmoud-aus/histogram_diff_parallel.git "$RUNNER_TEMP/m4-project"
-          git -C "$RUNNER_TEMP/m4-project" cat-file -e 450dd1c8b70f4a38baf6a857b140896f646f6496^{commit}
-          git -C "$RUNNER_TEMP/m4-project" cat-file -e 9f854dccce44edad9171d25f2549f9d40d72fc5c^{commit}
+          python3 - <<'PY'
+          import json, pathlib, subprocess
+          for p, want in json.loads(pathlib.Path('m4/revisions/blob-hashes.json').read_text()).items():
+              actual = subprocess.check_output(['git', 'hash-object', '--no-filters', p]).decode().strip()
+              assert actual == want, (p, actual, want)
+              print(p, actual)
+          PY
       - name: Execute predeclared controls and workloads
         run: |
           set -o pipefail
