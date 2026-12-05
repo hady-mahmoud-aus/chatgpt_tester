@@ -1,13 +1,17 @@
 """Tk wrapper for the existing POSIX parsync CLIs."""
+import base64
+import ntpath
 import os
+import platform
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 BACKENDS = Path(__file__).resolve().parent.parent
 WARNING = ("Keep source, destination and manifest stable throughout preview/apply. "
@@ -54,6 +58,76 @@ def available_threads():
         return max(1, len(os.sched_getaffinity(0)))
     except (AttributeError, OSError):
         return os.cpu_count() or 1
+
+
+def windows_picker_available():
+    wsl = ("microsoft" in platform.release().lower()
+           or bool(os.environ.get("WSL_INTEROP")))
+    return bool(wsl and shutil.which("powershell.exe") and shutil.which("wslpath"))
+
+
+def windows_to_linux(path):
+    """Convert a selected Windows path, without shell parsing or normalization."""
+    drive, tail = ntpath.splitdrive(path)
+    if drive.startswith("\\\\"):
+        parts = drive.lstrip("\\").split("\\")
+        if len(parts) == 2 and parts[0].lower() in ("wsl$", "wsl.localhost"):
+            distro = os.environ.get("WSL_DISTRO_NAME", "")
+            if not distro or parts[1].casefold() != distro.casefold():
+                raise ValueError("Select a path in the current WSL distribution or a mounted Windows drive.")
+            return "/" + tail.lstrip("\\").replace("\\", "/")
+    result = subprocess.run(["wslpath", "-u", path], capture_output=True, check=True)
+    converted = result.stdout.decode("utf-8").removesuffix("\n")
+    if not os.path.isabs(converted) or "\0" in converted:
+        raise ValueError("Windows path could not be converted to an absolute Linux path.")
+    return converted
+
+
+def windows_pick(index):
+    """Use a native Windows dialog via WSL interop; return None for cancellation."""
+    if index == 2:
+        setup = """
+$dialog = New-Object System.Windows.Forms.SaveFileDialog
+$dialog.Title = 'Choose version state file (manifest)'
+$dialog.AddExtension = $false
+$dialog.OverwritePrompt = $false
+$dialog.CreatePrompt = $false
+$dialog.CheckPathExists = $true
+"""
+        prop = "FileName"
+    else:
+        setup = """
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = 'Choose an existing sync folder'
+$dialog.ShowNewFolderButton = $false
+"""
+        prop = "SelectedPath"
+    script = ("$ErrorActionPreference = 'Stop'\n"
+              "Add-Type -AssemblyName System.Windows.Forms\n"
+              + setup
+              + "try {\n"
+              + "  if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+              + f"    $bytes = [System.Text.Encoding]::UTF8.GetBytes($dialog.{prop})\n"
+              + "    [Console]::WriteLine('PARSYNC_PATH:' + [Convert]::ToBase64String($bytes))\n"
+              + "  } else { [Console]::WriteLine('PARSYNC_CANCEL') }\n"
+              + "} finally { $dialog.Dispose() }\n")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+                             "-STA", "-EncodedCommand", encoded],
+                            capture_output=True, check=True)
+    output = result.stdout.strip()
+    if output == b"PARSYNC_CANCEL":
+        return None
+    prefix = b"PARSYNC_PATH:"
+    if not output.startswith(prefix):
+        raise ValueError("Unexpected response from Windows file dialog.")
+    selected = base64.b64decode(output[len(prefix):], validate=True).decode("utf-8")
+    if not selected or not ntpath.isabs(selected) or "\0" in selected:
+        raise ValueError("Invalid path from Windows file dialog.")
+    path = windows_to_linux(selected)
+    if not os.path.isdir(os.path.dirname(path) if index == 2 else path):
+        raise ValueError("Selected Windows path is not accessible from WSL.")
+    return path
 
 
 def command(config, apply=False):
@@ -166,8 +240,50 @@ class SyncApp:
     def browse(self, i):
         if self.busy:
             return
-        path = (filedialog.asksaveasfilename(confirmoverwrite=False) if i == 2
-                else filedialog.askdirectory(mustexist=True))
+        if not windows_picker_available():
+            self.linux_pick(i)
+            return
+        previous = self.status.get()
+        self.busy = True
+        self.status.set("Windows file dialog open...")
+        self.refresh()
+        result = queue.Queue()
+
+        def work():
+            try:
+                result.put((windows_pick(i), None))
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                result.put((None, str(exc)))
+
+        def poll_picker():
+            try:
+                path, error = result.get_nowait()
+            except queue.Empty:
+                self.root.after(25, poll_picker)
+                return
+            self.busy = False
+            self.status.set(previous)
+            self.refresh()
+            if error is not None:
+                messagebox.showwarning("Windows picker unavailable",
+                                       "Could not select a Windows path. Using the Linux picker.\n" + error,
+                                       parent=self.root)
+                self.linux_pick(i)
+            elif path:
+                self.vars[i].set(path)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(25, poll_picker)
+
+    def linux_pick(self, i):
+        self.busy = True
+        self.refresh()
+        try:
+            path = (filedialog.asksaveasfilename(parent=self.root, confirmoverwrite=False)
+                    if i == 2 else filedialog.askdirectory(parent=self.root, mustexist=True))
+        finally:
+            self.busy = False
+            self.refresh()
         if path:
             self.vars[i].set(path)
 
