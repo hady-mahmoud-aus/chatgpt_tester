@@ -267,15 +267,28 @@ static void publish(FILE *f,const char *target) {
     if(rename(pending,target))sysfail("rename",target);
     *pending='\0';
 }
-static int copy_file(const char *p,const char *q) {
+/* Exclude every planned source path before O_EXCL creation. A worker must
+ * never temporarily occupy another worker's legitimate destination name. */
+static int worker_temp(const char *parent,size_t job,char tmp[PATH_LIMIT+1],int *fd) {
+    const unsigned mask=0xffffffu;
+    for(unsigned attempt=0;attempt<=mask;attempt++){
+        char name[16];unsigned slot=((unsigned)job+attempt)&mask;
+        (void)snprintf(name,sizeof name,".parsync-%06x",slot);
+        int err=wjoin(tmp,parent,name);if(err)return err;
+        if(lookup(&src,tmp+strlen(dest)+1))continue;
+        *fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(*fd>=0)return 0;
+        if(errno!=EEXIST)return werror();
+    }
+    return EEXIST;
+}
+static int copy_file(const char *p,const char *q,size_t job) {
     char parent[PATH_LIMIT+1],tmp[PATH_LIMIT+1];unsigned char buf[BLOCK];
     const char *slash=strrchr(q,'/');if(!slash)return EINVAL;
     size_t len=(size_t)(slash-q);if(!len)len=1;memcpy(parent,q,len);parent[len]='\0';
-    int err=wjoin(tmp,parent,".parsync-XXXXXX");if(err)return err;
-    FILE *a=NULL,*b=NULL;err=wopen(p,&a);if(err)return err;
-    int fd=mkstemp(tmp);bool created=fd>=0;
-    if(!created)err=werror();
-    else {b=fdopen(fd,"wb");if(!b){err=werror();(void)close(fd);}}
+    FILE *a=NULL,*b=NULL;int err=wopen(p,&a);if(err)return err;
+    int fd=-1;err=worker_temp(parent,job,tmp,&fd);bool created=fd>=0;
+    if(!err){b=fdopen(fd,"wb");if(!b){err=werror();(void)close(fd);}}
     while(!err){
         size_t n=fread(buf,1,sizeof buf,a);
         if(ferror(a)){err=werror();break;}
@@ -299,7 +312,7 @@ static void apply_plan(void) {
         Entry *e=&src.v[i];if(e->op!='c' && e->op!='u')continue;
         char p[PATH_LIMIT+1],target[PATH_LIMIT+1];int err=wjoin(p,source,e->path);
         if(!err)err=wjoin(target,dest,e->path);
-        if(!err)err=copy_file(p,target);
+        if(!err)err=copy_file(p,target,i);
         e->error=err;
     }
     team_report("apply",team);check_jobs(&src,"copy/update");
