@@ -1,0 +1,53 @@
+name: M7 bounded candidate experiment
+on:
+  push:
+    paths:
+      - 'm7_candidate/**'
+      - '.github/workflows/m7-candidate.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and independent candidate verification
+        run: |
+          set -euxo pipefail
+          mkdir -p m7-candidate-evidence
+          cd directory_sync
+          exec > >(tee ../m7-candidate-evidence/build-tests.log) 2>&1
+          git diff --exit-code 68805869b4540cbfd19c1f9a9a537ae60479bf8c -- .
+          echo '1c0e8f9c1293baa3c9527556920719c46d7fffdbcd68f9adf2735b17838a1ee7  parsync.c' | sha256sum -c
+          make CC=gcc
+          python3 ../m7_candidate/build_candidate.py
+          gcc -O2 -std=c11 -Wall -Wextra -Wpedantic -Werror -fopenmp parsync-candidate.c -o parsync-candidate $(pkg-config --cflags --libs openssl)
+          cp ../m7/benchmark_m7.py .
+          python3 ../m7_candidate/build_benchmark.py
+          python3 -m py_compile benchmark_candidate.py
+          python3 test_m6.py ./parsync ./parsync-candidate ../m7-candidate-evidence/strict
+          make sanitize CC=gcc LDFLAGS=-no-pie
+          gcc -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -fopenmp -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie parsync-candidate.c -o parsync-candidate-san $(pkg-config --cflags --libs openssl)
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 python3 test_m6.py ./parsync-san ./parsync-candidate-san ../m7-candidate-evidence/sanitizer
+          sha256sum parsync* > ../m7-candidate-evidence/hashes.txt
+          cp parsync-candidate.c benchmark_candidate.py ../m7-candidate-evidence/
+      - name: Candidate matched performance
+        run: |
+          set -o pipefail
+          cd directory_sync
+          python3 benchmark_candidate.py ./parsync ./parsync-omp ../m7-candidate-evidence/benchmark 2>&1 | tee ../m7-candidate-evidence/benchmark.log
+      - name: Print results
+        if: always()
+        run: |
+          if test -f m7-candidate-evidence/benchmark/paper_table.csv; then cat m7-candidate-evidence/benchmark/paper_table.csv; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m7-candidate-evidence
+          path: m7-candidate-evidence/
+          retention-days: 90
