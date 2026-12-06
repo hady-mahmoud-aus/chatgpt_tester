@@ -69,7 +69,7 @@ jobs:
                       assert (hunks(result.stdout),result.returncode)==(hunks(ref.stdout),ref.returncode),(folder,exe,n)
           print('PASS 120 exact Git 2.47.3 comparisons; indent heuristic disabled')
           PY
-          python3 directory_sync/test_m6.py directory_sync/parsync directory_sync/parsync-omp audit/sync
+          (cd directory_sync && python3 test_m6.py ./parsync ./parsync-omp ../audit/sync)
           git diff --check -- .gitattributes || true
           sha256sum tests/fixtures/*/*.txt > audit/fixture-sha256.txt
           cp .gitattributes audit/gitattributes.txt
