@@ -1,0 +1,62 @@
+name: M8 independent reproducibility audit
+on:
+  push:
+    paths:
+      - '.github/workflows/m8-audit.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hady-mahmoud-aus/histogram_diff_parallel
+          ref: 3e53bb4e9693dafc132bc3cfa18eb1f0f89adfea
+          path: project
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Audit build, exact fixtures and sync
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cd project
+          mkdir -p audit
+          exec > >(tee audit/run.log) 2>&1
+          git rev-parse HEAD
+          git --version
+          gcc --version
+          python3 --version
+          lscpu
+          free -b
+          cat /sys/fs/cgroup/cpu.max || true
+          df -T .
+          make -j2
+          if make test-diff; then echo UNEXPECTED_ORIGINAL_PASS; else echo ORIGINAL_ORACLE_FAILURE_REPRODUCED; fi
+          printf 'tests/fixtures/** -text\n' > .gitattributes
+          python3 - <<'PY'
+          from pathlib import Path
+          from tests.baseline import sha
+          import json
+          oracle=json.loads(Path('tests/git-oracle.json').read_text())
+          c=next(x for x in oracle['cases'] if x['name']=='crlf')
+          for k,contents in [('old',b'alpha\r\nbeta\r\n'),('new',b'alpha\r\ngamma\r\n')]:
+              assert sha(contents)==c[k+'_sha256']
+              Path('tests/fixtures/crlf/'+k+'.txt').write_bytes(contents)
+          print('CRLF bytes match original stored hashes')
+          PY
+          make test
+          OMP_NUM_THREADS=4 python3 -m tests.baseline check --candidate bin/histdiff
+          python3 -m tests.baseline check
+          python3 directory_sync/test_m6.py directory_sync/parsync directory_sync/parsync-omp audit/sync
+          git diff --check -- .gitattributes || true
+          sha256sum tests/fixtures/*/*.txt > audit/fixture-sha256.txt
+          cp .gitattributes audit/
+          cp -r tests/fixtures/crlf audit/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m8-audit
+          path: project/audit
