@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 BACKENDS = Path(__file__).resolve().parent.parent
+PICKER_TIMEOUT = 120  # seconds
 WARNING = ("Keep source, destination and manifest stable throughout preview/apply. "
            "Preview and apply are not atomic; a failed apply may leave partial changes.")
 
@@ -76,7 +77,7 @@ def windows_to_linux(path):
             if not distro or parts[1].casefold() != distro.casefold():
                 raise ValueError("Select a path in the current WSL distribution or a mounted Windows drive.")
             return "/" + tail.lstrip("\\").replace("\\", "/")
-    result = subprocess.run(["wslpath", "-u", path], capture_output=True, check=True)
+    result = subprocess.run(["wslpath", "-u", path], capture_output=True, check=True, timeout=5)
     converted = result.stdout.decode("utf-8").removesuffix("\n")
     if not os.path.isabs(converted) or "\0" in converted:
         raise ValueError("Windows path could not be converted to an absolute Linux path.")
@@ -105,16 +106,23 @@ $dialog.ShowNewFolderButton = $false
     script = ("$ErrorActionPreference = 'Stop'\n"
               "Add-Type -AssemblyName System.Windows.Forms\n"
               + setup
+              + "$owner = New-Object System.Windows.Forms.Form\n"
+              + "$owner.Text = 'Directory synchronization - Browse'\n"
+              + "$owner.TopMost = $true\n"
+              + "$owner.ShowInTaskbar = $true\n"
+              + "$owner.StartPosition = 'CenterScreen'\n"
+              + "$owner.Width = 380; $owner.Height = 100\n"
               + "try {\n"
-              + "  if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+              + "  $owner.Show(); $owner.Activate()\n"
+              + "  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {\n"
               + f"    $bytes = [System.Text.Encoding]::UTF8.GetBytes($dialog.{prop})\n"
               + "    [Console]::WriteLine('PARSYNC_PATH:' + [Convert]::ToBase64String($bytes))\n"
               + "  } else { [Console]::WriteLine('PARSYNC_CANCEL') }\n"
-              + "} finally { $dialog.Dispose() }\n")
+              + "} finally { $dialog.Dispose(); $owner.Dispose() }\n")
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive",
+    result = subprocess.run(["powershell.exe", "-NoProfile",
                              "-STA", "-EncodedCommand", encoded],
-                            capture_output=True, check=True)
+                            capture_output=True, check=True, timeout=PICKER_TIMEOUT)
     output = result.stdout.strip()
     if output == b"PARSYNC_CANCEL":
         return None
@@ -163,6 +171,8 @@ class SyncApp:
         self.busy = False
         self.preview = None
         self.pending = None
+        self.picker = None
+        self.windows_disabled = False
         self.vars = [tk.StringVar(root, value=v) for v in ("", "", "", "parallel", "4", "dynamic,1")]
         self.max_option = f"Max ({available_threads()})"
         self.controls, self.entries, self.browse_buttons = [], [], []
@@ -240,31 +250,40 @@ class SyncApp:
     def browse(self, i):
         if self.busy:
             return
-        if not windows_picker_available():
+        if self.windows_disabled or not windows_picker_available():
             self.linux_pick(i)
             return
         previous = self.status.get()
         self.busy = True
-        self.status.set("Windows file dialog open...")
-        self.refresh()
+        self.status.set("Windows file dialog open. Alt+Tab if hidden, or Cancel to return.")
         result = queue.Queue()
+        self.picker = (result, previous)
+        deadline = time.monotonic() + PICKER_TIMEOUT + 5
+        self.refresh()
 
         def work():
             try:
                 result.put((windows_pick(i), None))
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except Exception as exc:
                 result.put((None, str(exc)))
 
         def poll_picker():
+            if self.picker is None or self.picker[0] is not result:
+                return  # ignore late results after cancellation
             try:
                 path, error = result.get_nowait()
             except queue.Empty:
-                self.root.after(25, poll_picker)
+                if time.monotonic() >= deadline:
+                    self.cancel_picker("Windows picker timed out. Browse now uses the Linux picker.")
+                else:
+                    self.root.after(25, poll_picker)
                 return
+            self.picker = None
             self.busy = False
             self.status.set(previous)
             self.refresh()
             if error is not None:
+                self.windows_disabled = True
                 messagebox.showwarning("Windows picker unavailable",
                                        "Could not select a Windows path. Using the Linux picker.\n" + error,
                                        parent=self.root)
@@ -308,10 +327,14 @@ class SyncApp:
             c.configure(state="disabled" if disabled else "readonly")
         self.preview_button.configure(state="disabled" if self.busy else "normal")
         self.apply_button.configure(state="normal" if self.preview and not self.busy else "disabled")
-        for b in (self.confirm_button, self.cancel_button):
-            b.configure(state="normal" if self.pending else "disabled")
+        self.confirm_button.configure(state="normal" if self.pending else "disabled")
+        self.cancel_button.configure(state="normal" if self.pending or self.picker else "disabled")
 
     def close(self):
+        if self.picker:
+            self.cancel_picker()
+            self.root.destroy()
+            return
         if self.pending:
             # Preserve the visible destination and deletion count.
             return
@@ -405,8 +428,19 @@ class SyncApp:
                                     f"{escaped(os.fsencode(config[1]))}. {WARNING}")
         self.refresh()
 
+    def cancel_picker(self, message="Windows picker cancelled. Browse now uses the Linux picker."):
+        if not self.picker:
+            return
+        self.picker = None
+        self.windows_disabled = True
+        self.busy = False
+        self.status.set(message)
+        self.refresh()
+
     def cancel(self):
-        if self.pending:
+        if self.picker:
+            self.cancel_picker()
+        elif self.pending:
             self.pending = None
             self.busy = False
             self.status.set("Cancelled; nothing applied. Fresh preview required.")

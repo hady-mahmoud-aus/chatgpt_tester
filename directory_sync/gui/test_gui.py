@@ -238,10 +238,14 @@ class GUI(unittest.TestCase):
 
         def process(argv, **kwargs):
             observed.append(argv)
-            self.assertEqual(kwargs, dict(capture_output=True, check=True))
+            self.assertEqual(kwargs, dict(capture_output=True, check=True,
+                                          timeout=sync_gui.PICKER_TIMEOUT if argv[0] == "powershell.exe" else 5))
             if argv[0] == "powershell.exe":
                 script = base64.b64decode(argv[-1]).decode("utf-16-le")
-                self.assertEqual(argv[1:-1], ["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand"])
+                self.assertEqual(argv[1:-1], ["-NoProfile", "-STA", "-EncodedCommand"])
+                self.assertIn("$owner.TopMost = $true", script)
+                self.assertIn("$owner.ShowInTaskbar = $true", script)
+                self.assertIn("$dialog.ShowDialog($owner)", script)
                 self.assertNotIn(win_path, script)
                 if "SaveFileDialog" in script:
                     self.assertIn("$dialog.OverwritePrompt = $false", script)
@@ -287,6 +291,40 @@ class GUI(unittest.TestCase):
             self.assertEqual(sync_gui.windows_to_linux(r"\\wsl$\Ubuntu"), "/")
             with self.assertRaises(ValueError):
                 sync_gui.windows_to_linux(r"\\wsl.localhost\Other\home\test")
+
+    def test_picker_cancel_late_result(self):
+        self.click(self.app.preview_button)
+        old = self.app.vars[0].get()
+        old_preview = self.app.preview
+        with patch("sync_gui.windows_picker_available", return_value=True):
+            with patch("sync_gui.windows_pick", side_effect=lambda _: (time.sleep(.2), "/late")[1]):
+                self.app.browse_buttons[0].invoke()
+                self.assertTrue(self.app.busy)
+                self.assertEqual(str(self.app.cancel_button.cget("state")), "normal")
+                self.app.cancel_button.invoke()
+                self.assertFalse(self.app.busy)
+                self.assertTrue(self.app.windows_disabled)
+                self.assertEqual(self.app.preview, old_preview)
+                until = time.monotonic() + .3
+                while time.monotonic() < until:
+                    self.root.update()
+                    time.sleep(.005)
+                self.assertEqual(self.app.vars[0].get(), old)
+                self.assertFalse(self.app.busy)
+            with patch("sync_gui.filedialog.askdirectory", return_value="") as fallback:
+                self.click(self.app.browse_buttons[0])
+                fallback.assert_called_once()
+
+    def test_picker_timeout(self):
+        with patch("sync_gui.windows_picker_available", return_value=True):
+            with patch("sync_gui.windows_pick", side_effect=subprocess.TimeoutExpired("powershell.exe", 120)):
+                with patch("sync_gui.messagebox.showwarning") as warning:
+                    with patch("sync_gui.filedialog.askdirectory", return_value="") as fallback:
+                        self.click(self.app.browse_buttons[0])
+                        fallback.assert_called_once()
+                    warning.assert_called_once()
+        self.assertFalse(self.app.busy)
+        self.assertTrue(self.app.windows_disabled)
 
     def test_picker_detection(self):
         with patch.dict(os.environ, {}, clear=True):
