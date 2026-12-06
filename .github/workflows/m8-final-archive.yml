@@ -1,0 +1,30 @@
+name: Archive final independent audit
+on:
+  push:
+    paths:
+      - '.github/workflows/m8-final-archive.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+jobs:
+  archive:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Preserve final successful audit and intermediate failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euxo pipefail
+          mkdir audit
+          for run in 47619368539 47619596542; do
+            gh api repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts > audit/run-$run.json
+            jq -r '.artifacts[] | select(.expired==false) | [.id,.name,.digest] | @tsv' audit/run-$run.json | while IFS=$'\t' read -r id name digest; do
+              file="audit/${run}_${name}.zip"
+              gh api repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip > "$file"
+              echo "${digest#sha256:}  $file" | sha256sum -c
+              unzip -tq "$file"
+            done
+          done
+          (cd audit && sha256sum *.zip > FINAL-AUDIT-SHA256SUMS)
+          gh release upload m8-historical-evidence-20261206 --repo "$GITHUB_REPOSITORY" audit/*
