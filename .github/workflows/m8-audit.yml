@@ -33,6 +33,8 @@ jobs:
           free -b
           cat /sys/fs/cgroup/cpu.max || true
           df -T .
+          git ls-files -s directory_sync/parsync directory_sync/parsync-omp bin
+          make clean
           make -j2
           if make test-diff; then echo UNEXPECTED_ORIGINAL_PASS; else echo ORIGINAL_ORACLE_FAILURE_REPRODUCED; fi
           printf 'tests/fixtures/** -text\n' > .gitattributes
@@ -50,10 +52,27 @@ jobs:
           make test
           OMP_NUM_THREADS=4 python3 -m tests.baseline check --candidate bin/histdiff
           python3 -m tests.baseline check
+          curl -fsSL --retry 2 https://www.kernel.org/pub/software/scm/git/git-2.47.3.tar.xz -o /tmp/git-2.47.3.tar.xz
+          tar -xJf /tmp/git-2.47.3.tar.xz -C /tmp
+          make -C /tmp/git-2.47.3 -j4 NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_CURL=YesPlease NO_EXPAT=YesPlease NO_OPENSSL=YesPlease git > audit/git-build.log 2>&1
+          PATH=/tmp/git-2.47.3:$PATH git --version
+          PATH=/tmp/git-2.47.3:$PATH python3 -m tests.baseline check
+          PATH=/tmp/git-2.47.3:$PATH python3 - <<'PY'
+          import subprocess, os
+          from tests.baseline import FIXTURES, hunks
+          for folder in sorted(FIXTURES.iterdir()):
+              args=[str(folder/'old.txt'),str(folder/'new.txt')]
+              ref=subprocess.run(['git','-c','diff.indentHeuristic=false','diff','--no-index','--no-ext-diff','--histogram','-U3','--',*args],capture_output=True)
+              for exe in ['bin/histdiff_serial','bin/histdiff']:
+                  for n in ([1] if exe.endswith('_serial') else [1,2,4,8]):
+                      result=subprocess.run([exe,*args],capture_output=True,env=dict(os.environ,OMP_NUM_THREADS=str(n),OMP_DYNAMIC='FALSE'))
+                      assert (hunks(result.stdout),result.returncode)==(hunks(ref.stdout),ref.returncode),(folder,exe,n)
+          print('PASS 120 exact Git 2.47.3 comparisons; indent heuristic disabled')
+          PY
           python3 directory_sync/test_m6.py directory_sync/parsync directory_sync/parsync-omp audit/sync
           git diff --check -- .gitattributes || true
           sha256sum tests/fixtures/*/*.txt > audit/fixture-sha256.txt
-          cp .gitattributes audit/
+          cp .gitattributes audit/gitattributes.txt
           cp -r tests/fixtures/crlf audit/
       - uses: actions/upload-artifact@v4
         if: always()
