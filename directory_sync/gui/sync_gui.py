@@ -174,7 +174,8 @@ class SyncApp:
         self.picker = None
         self.windows_disabled = False
         self.vars = [tk.StringVar(root, value=v) for v in ("", "", "", "parallel", "4", "dynamic,1")]
-        self.max_option = f"Max ({available_threads()})"
+        count = available_threads()
+        self.thread_options = ("2", "4", "8") + ((f"Max ({count})",) if count > 1 else ())
         self.controls, self.entries, self.browse_buttons = [], [], []
         root.title("Directory synchronization")
         root.geometry("950x700")
@@ -197,7 +198,7 @@ class SyncApp:
         options.grid(row=3, column=0, columnspan=3, sticky="w", pady=6)
         self.selectors = []
         for i, label, values in ((3, "Mode", ("serial", "parallel")),
-                                  (4, "Threads", ("1", "2", "4", "8", self.max_option)),
+                                  (4, "Threads", self.thread_options),
                                   (5, "Schedule", ("static", "dynamic,1"))):
             ttk.Label(options, text=label).pack(side="left", padx=(0, 4))
             cb = ttk.Combobox(options, textvariable=self.vars[i], values=values,

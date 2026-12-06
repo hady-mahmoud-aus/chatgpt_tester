@@ -94,7 +94,8 @@ class GUI(unittest.TestCase):
 
     def test_end_to_end(self):
         self.assertEqual(tuple(v.get() for v in self.app.vars[3:]), ("parallel", "4", "dynamic,1"))
-        for mode, threads, schedule in (("serial", "4", "dynamic,1"), ("parallel", "1", "static"), ("parallel", "4", "static"), ("parallel", "1", "dynamic,1"), ("parallel", "4", "dynamic,1")):
+        self.assertNotIn("1", self.app.selectors[1].cget("values"))
+        for mode, threads, schedule in (("serial", "4", "dynamic,1"), ("parallel", "2", "static"), ("parallel", "4", "static"), ("parallel", "2", "dynamic,1"), ("parallel", "4", "dynamic,1")):
             for root in (self.src, self.dst):
                 for p in root.iterdir():
                     if p.is_dir():
@@ -118,6 +119,11 @@ class GUI(unittest.TestCase):
             expected_tree = tree(self.src)
             expected_plan = plan([("mkdir", b"empty"), ("skip", b"same"), ("update", b"update"), ("copy", unusual), ("delete", b"remove"), ("rmdir", b"obsolete"), ("version-removed", b"remove"), ("version-changed", b"update"), ("version-new", unusual)])
             before = tree(self.dst), self.state.read_bytes()
+            if mode == "parallel" and threads == "2":
+                config = tuple(str(p) for p in (self.src, self.dst, self.state)) + ("parallel", "1", schedule)
+                code, raw, _, _ = self.run_backend(config, False)
+                self.assertEqual((code, raw), (0, expected_plan))
+                self.assertEqual((tree(self.dst), self.state.read_bytes()), before)
             self.choose(mode, threads, schedule)
             self.assertEqual(str(self.app.selectors[1].cget("state")), "disabled" if mode == "serial" else "readonly")
             self.click(self.app.preview_button)
@@ -192,6 +198,9 @@ class GUI(unittest.TestCase):
         count = len(os.sched_getaffinity(0))
         self.assertEqual(available_threads(), count)
         option = f"Max ({count})"
+        if count == 1:
+            self.assertNotIn(option, self.app.selectors[1].cget("values"))
+            return
         self.assertIn(option, self.app.selectors[1].cget("values"))
         (self.src / "new").write_bytes(b"max")
         self.choose("parallel", option, "dynamic,1")
