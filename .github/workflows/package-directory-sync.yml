@@ -1,0 +1,29 @@
+name: Package directory_sync
+on:
+  push:
+    paths:
+      - '.github/workflows/package-directory-sync.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: hady-mahmoud-aus/histogram_diff_parallel
+          ref: 16c43487ed8926c37ed54dc824cd23bb9c0670bd
+          path: project
+          persist-credentials: false
+      - name: Stage exact tracked source files
+        run: |
+          mkdir package
+          cp -a project/directory_sync package/
+          rm -f package/directory_sync/parsync package/directory_sync/parsync-omp
+          find package -type f | sort
+          test "$(find package -type f | wc -l)" -eq 13
+      - uses: actions/upload-artifact@v4
+        with:
+          name: directory_sync
+          path: package/
