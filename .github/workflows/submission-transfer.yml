@@ -1,0 +1,33 @@
+name: Submission source transfer
+on: [push]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Export pinned sources
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p transfer
+          git clone --quiet https://github.com/hady-mahmoud-aus/histogram_diff_parallel.git original
+          git -C original archive --format=tar.gz --output="$PWD/transfer/original.tar.gz" 6f890697789656884d8f4ef619d5950237071cca
+          git clone --quiet https://github.com/hady-mahmoud-aus/chatgpt_tester.git tester
+          git -C tester archive --format=tar.gz --output="$PWD/transfer/tester-prior.tar.gz" d4cd5f0a090f08c836d32138c20058f435305d74
+          git -C original log --format='%H %s' -100 > transfer/main-commits.txt
+          git -C tester log --format='%H %s' -100 d4cd5f0a090f08c836d32138c20058f435305d74 > transfer/tester-commits.txt
+          git -C original ls-tree -r 6f890697789656884d8f4ef619d5950237071cca > transfer/main-tree.txt
+          git -C tester ls-tree -r d4cd5f0a090f08c836d32138c20058f435305d74 > transfer/tester-tree.txt
+          for rev in 450dd1c 9f854dc 55b9dc6 1b2acf1 0c36150 e51d019 a12c813 3e53bb4; do
+            git -C original rev-parse "$rev" >> transfer/historical-refs.txt
+          done
+          for rev in fc1ad4e 6880586 fe922ad 49b9c8d 3069c18 69533af 4e58faa 0bed80f; do
+            git -C tester rev-parse "$rev" >> transfer/historical-refs.txt
+          done
+          curl -fsSL https://www.kernel.org/pub/software/scm/git/git-2.47.3.tar.xz -o transfer/git-2.47.3.tar.xz || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: submission-source-transfer
+          path: transfer/
+          retention-days: 7
