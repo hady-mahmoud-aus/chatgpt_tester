@@ -1,0 +1,24 @@
+name: Recover detached historical source revisions
+on: [push]
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          set -euxo pipefail
+          mkdir -p archive
+          git clone -q https://github.com/hady-mahmoud-aus/histogram_diff_parallel.git original
+          for rev in 9f854dccce44edad9171d25f2549f9d40d72fc5c 1b2acf1d87efd6144c1cd4498ef180b5cc237fad 0c36150eb04055760a2bfafcf6495cc5ff68f2d2 e51d019dfbf00af274dcfe6df4a2debbf4e13450 3e53bb4e9693dafc132bc3cfa18eb1f0f89adfea; do
+            git -C original fetch --no-tags origin "$rev"
+            git -C original ls-tree -r --name-only "$rev" | grep -E '^((src|src_serial|directory_sync|benchmarks/m4|m7|m7_candidate)/.*\.(c|h|py)$|(.*/)?Makefile$)' > paths
+            git -C original archive --format=tar.gz --output="$PWD/archive/official-$rev.tar.gz" "$rev" $(cat paths)
+            git -C original ls-tree -r "$rev" -- $(cat paths) > archive/official-$rev.blobs
+          done
+          (cd archive && sha256sum *.tar.gz *.blobs > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: detached-historical-sources
+          path: archive
