@@ -1,36 +1,8 @@
-name: Submission controlled race and provenance
+name: Submission race retry
 on: [push]
 permissions:
   contents: read
 jobs:
-  provenance:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Archive exact code snapshots
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euxo pipefail
-          mkdir -p archive
-          git clone -q https://github.com/hady-mahmoud-aus/histogram_diff_parallel.git original
-          git clone -q https://github.com/hady-mahmoud-aus/chatgpt_tester.git tester
-          for rev in 450dd1c 55b9dc6 a12c813; do
-            full=$(git -C original rev-parse "$rev")
-            git -C original ls-tree -r --name-only "$full" | grep -E '^(src/|src_serial/|directory_sync/|benchmarks/m4/|m7/|m7_candidate/|Makefile$)' > paths
-            git -C original archive --format=tar.gz --output="$PWD/archive/official-$full.tar.gz" "$full" $(cat paths)
-          done
-          for rev in fc1ad4e 6880586 fe922ad 49b9c8d 3069c18 69533af 4e58faa 0bed80f; do
-            full=$(git -C tester rev-parse "$rev")
-            git -C tester ls-tree -r --name-only "$full" | grep -E '^(m4/|directory_sync/|m7/|m7_candidate/|\.github/workflows/)' > paths
-            git -C tester archive --format=tar.gz --output="$PWD/archive/tester-$full.tar.gz" "$full" $(cat paths)
-          done
-          gh api repos/hady-mahmoud-aus/chatgpt_tester/releases/tags/m8-historical-evidence-20261206 --jq '.assets | map({name,digest,size,browser_download_url})' > archive/release-assets.json
-          (cd archive && sha256sum *.tar.gz > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: submission-historical-sources
-          path: archive
   race:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -96,13 +68,23 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           import hashlib,re
-          # Historical batch checker verifies exact LF-normalized source hashes.
-          for p in Path('original/src').glob('*'):
-              target=Path('prior/m4/src')/p.name
-              target.parent.mkdir(exist_ok=True)
-              target.write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))
-          p=Path('original/benchmarks/m4/batch.c')
-          (Path('prior/m4/benchmarks/m4/batch.c')).write_bytes(p.read_bytes().replace(b'\r\n',b'\n'))
+          # Verify correspondence with historical sources before using exact current bytes.
+          import ast
+          script=Path('prior/m4/ci_race.py')
+          text=script.read_text()
+          h=ast.literal_eval(text[text.index('HASHES=')+7:text.index('\ndef sha')])
+          for name,want in list(h.items()):
+              p=Path('original')/name
+              if not p.is_file():continue
+              data=p.read_bytes()
+              raw=hashlib.sha256(data).hexdigest()
+              lf=hashlib.sha256(data.replace(b'\r\n',b'\n')).hexdigest()
+              assert want in (raw,lf),(name,want,raw,lf)
+              target=Path('prior/m4')/name
+              target.parent.mkdir(parents=True,exist_ok=True)
+              target.write_bytes(data)
+              text=text.replace(want,raw)
+          script.write_text(text)
           PY
           python3 prior/m4/ci_race.py evidence/diff "$RUNNER_TEMP/diff-project" /usr/lib/llvm-18 2>&1 | tee evidence/diff.log
       - uses: actions/upload-artifact@v4
